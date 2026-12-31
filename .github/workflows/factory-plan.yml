@@ -6,13 +6,20 @@ name: "Factory: plan"
 
 on:
   issues:
-    types: [labeled]
+    types: [labeled, edited]
 
 jobs:
   plan:
     if: >- 
-      github.event.label.name == 'factory' &&
-      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association)
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) &&
+      github.event.issue.state == 'open' &&
+      (
+        (github.event.action == 'labeled' && github.event.label.name == 'factory') ||
+        (github.event.action == 'edited' && contains(github.event.issue.labels.*.name, 'factory'))
+      )
+    concurrency:
+      group: factory-plan-${{ github.event.issue.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     permissions:
       contents: read
