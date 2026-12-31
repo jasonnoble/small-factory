@@ -1,0 +1,117 @@
+name: "Factory: fix"
+
+# Rework station. Fires when a maintainer comments /fix on a factory pull
+# request. Applies the latest reviewer findings, verifies the result, and
+# pushes to the same branch, which wakes the CI and review stations again.
+# A human starts every round, so the reviewer and fixer cannot loop.
+# Text after /fix is passed on, e.g. "/fix only the spacing nit".
+
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  fix:
+    if: >-
+      github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      startsWith(github.event.comment.body, '/fix') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+    concurrency:
+      group: factory-fix-${{ github.event.issue.number }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    env:
+      PR_NUMBER: ${{ github.event.issue.number }}
+    steps:
+      - name: Find the factory branch
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --json headRefName,isCrossRepository \
+            --jq 'select(.isCrossRepository | not) | .headRefName')
+          case "$BRANCH" in
+            factory/*) echo "branch=$BRANCH" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::/fix only works on factory/* branches in this repository."; exit 1 ;;
+          esac
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pr.outputs.branch }}
+          token: ${{ secrets.FACTORY_GITHUB_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm install -g @anthropic-ai/claude-code
+      - name: Fetch the latest review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only trust the bot's comments: anyone can comment on a public repo.
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" \
+            --jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("## Reviewer agent")))] | last | .body // empty' \
+            > "$RUNNER_TEMP/review.md"
+          if [ ! -s "$RUNNER_TEMP/review.md" ]; then
+            echo "::error::No reviewer comment found on this pull request."
+            exit 1
+          fi
+      - name: Fix the findings
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          INSTRUCTION: ${{ github.event.comment.body }}
+        run: |
+          cat > "$RUNNER_TEMP/prompt.txt" <<'PROMPT'
+          You are the rework station of a small software factory. Fix the
+          problems that the review station reported on this branch.
+
+          Rules:
+          - Follow the conventions in CLAUDE.md.
+          - Fix only the reported problems. If the maintainer's comment
+            narrows the scope, follow it.
+          - Check each finding against the code first. If one is wrong, leave
+            the code alone and explain why.
+          - Never modify .github/, CLAUDE.md, or the dependency lists in
+            package.json.
+          - Before finishing, run npm test, npm run lint, and npm run
+            typecheck, and fix anything that fails.
+          PROMPT
+          printf '\nThe maintainer commented:\n%s\n\nThe review:\n' "$INSTRUCTION" >> "$RUNNER_TEMP/prompt.txt"
+          cat "$RUNNER_TEMP/review.md" >> "$RUNNER_TEMP/prompt.txt"
+          claude -p "$(cat "$RUNNER_TEMP/prompt.txt")" \
+            --permission-mode acceptEdits \
+            --allowedTools "Read,Grep,Glob,Edit,Write,Bash(npm test),Bash(npm run lint),Bash(npm run typecheck)" \
+            > "$RUNNER_TEMP/fix-log.md"
+          cat "$RUNNER_TEMP/fix-log.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify independently
+        run: |
+          npm test
+          npm run lint
+          npm run typecheck
+      - name: Push the fixes
+        env:
+          BRANCH: ${{ steps.pr.outputs.branch }}
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "::notice::The agent made no changes. See the run summary."
+            exit 0
+          fi
+          git config user.name "factory-bot"
+          git config user.email "factory-bot@users.noreply.github.com"
+          git commit -m "Factory: address review findings (#$PR_NUMBER)"
+          git push origin "HEAD:$BRANCH"
+      - name: Save the transcript (observability station)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fix-pr-${{ github.event.issue.number }}
+          path: |
+            ${{ runner.temp }}/prompt.txt
+            ${{ runner.temp }}/review.md
+            ${{ runner.temp }}/fix-log.md
