@@ -13,7 +13,7 @@ export class SlugTakenError extends Error {
 }
 
 // Links expire 45 days after creation; computed from createdAt, never stored.
-export const LINK_TTL_MS = 45* 24 * 60 * 60 * 1000;
+export const LINK_TTL_MS = 45 * 24 * 60 * 60 * 1000;
 
 export function isExpired(link: Link): boolean {
   return Date.now() - Date.parse(link.createdAt) > LINK_TTL_MS;
