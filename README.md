@@ -51,7 +51,7 @@ change to redirects breaks every link ever created.
    fails, a revert PR appears.
 6. Every station's prompt and transcript is an artifact on its workflow run.
 
-A good first task: "`DELETE /links/:slug` removes a link" (touches the
+A good first task: "Links older than 30 days return 410 Gone" (touches the
 dangerous path, needs a test, fits one run).
 
 ## Swappability
