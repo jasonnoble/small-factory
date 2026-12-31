@@ -79,17 +79,17 @@ describe("GET /:slug", () => {
     expect(res.status).toBe(404);
   });
 
-  it("returns 410 for a link older than 30 days", async () => {
+  it("returns 410 for a link older than 45 days", async () => {
     await request(app).post("/links").send({ url: "https://example.com", slug: "docs" });
-    getLink("docs")!.createdAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+    getLink("docs")!.createdAt = new Date(Date.now() - 46 * 24 * 60 * 60 * 1000).toISOString();
     const res = await request(app).get("/docs");
     expect(res.status).toBe(410);
     expect(res.body.error).toContain("expired");
   });
 
-  it("still redirects a link just under 30 days old", async () => {
+  it("still redirects a link just under 45 days old", async () => {
     await request(app).post("/links").send({ url: "https://example.com", slug: "docs" });
-    getLink("docs")!.createdAt = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString();
+    getLink("docs")!.createdAt = new Date(Date.now() - 44 * 24 * 60 * 60 * 1000).toISOString();
     const res = await request(app).get("/docs");
     expect(res.status).toBe(302);
     expect(res.headers.location).toBe("https://example.com");
@@ -104,7 +104,7 @@ describe("GET /links/:slug/stats", () => {
 
   it("still returns stats for an expired link", async () => {
     await request(app).post("/links").send({ url: "https://example.com", slug: "docs" });
-    getLink("docs")!.createdAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+    getLink("docs")!.createdAt = new Date(Date.now() - 46 * 24 * 60 * 60 * 1000).toISOString();
     const res = await request(app).get("/links/docs/stats");
     expect(res.status).toBe(200);
     expect(res.body.slug).toBe("docs");
