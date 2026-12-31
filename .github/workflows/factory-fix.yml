@@ -4,7 +4,8 @@ name: "Factory: fix"
 # request. Applies the latest reviewer findings, verifies the result, and
 # pushes to the same branch, which wakes the CI and review stations again.
 # A human starts every round, so the reviewer and fixer cannot loop.
-# Text after /fix is passed on, e.g. "/fix only the spacing nit".
+# A bare /fix addresses the review, limited to files the PR already changes.
+# Text after /fix replaces that scope, e.g. "/fix only the spacing nit".
 
 on:
   issue_comment:
@@ -23,7 +24,7 @@ jobs:
     permissions:
       contents: read
       issues: read
-      pull-requests: read
+      pull-requests: write
     env:
       PR_NUMBER: ${{ github.event.issue.number }}
     steps:
@@ -61,6 +62,7 @@ jobs:
             echo "::error::No reviewer comment found on this pull request."
             exit 1
           fi
+          gh pr diff "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --name-only > "$RUNNER_TEMP/files.txt"
       - name: Fix the findings
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -72,8 +74,11 @@ jobs:
 
           Rules:
           - Follow the conventions in CLAUDE.md.
-          - Fix only the reported problems. If the maintainer's comment
-            narrows the scope, follow it.
+          - If the maintainer's comment gives an instruction after /fix, do
+            only that. If you cannot do it, change nothing and explain why.
+          - With a bare /fix, fix the reported problems, but only in files
+            that this pull request already changes. List any others without
+            fixing them.
           - Check each finding against the code first. If one is wrong, leave
             the code alone and explain why.
           - Never modify .github/, CLAUDE.md, or the dependency lists in
@@ -81,7 +86,9 @@ jobs:
           - Before finishing, run npm test, npm run lint, and npm run
             typecheck, and fix anything that fails.
           PROMPT
-          printf '\nThe maintainer commented:\n%s\n\nThe review:\n' "$INSTRUCTION" >> "$RUNNER_TEMP/prompt.txt"
+          printf '\nThe maintainer commented:\n%s\n\nFiles this pull request changes:\n' "$INSTRUCTION" >> "$RUNNER_TEMP/prompt.txt"
+          cat "$RUNNER_TEMP/files.txt" >> "$RUNNER_TEMP/prompt.txt"
+          printf '\nThe review:\n' >> "$RUNNER_TEMP/prompt.txt"
           cat "$RUNNER_TEMP/review.md" >> "$RUNNER_TEMP/prompt.txt"
           claude -p "$(cat "$RUNNER_TEMP/prompt.txt")" \
             --permission-mode acceptEdits \
@@ -94,6 +101,7 @@ jobs:
           npm run lint
           npm run typecheck
       - name: Push the fixes
+        id: push
         env:
           BRANCH: ${{ steps.pr.outputs.branch }}
         run: |
@@ -106,6 +114,23 @@ jobs:
           git config user.email "factory-bot@users.noreply.github.com"
           git commit -m "Factory: address review findings (#$PR_NUMBER)"
           git push origin "HEAD:$BRANCH"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Report on the pull request
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.push.outputs.sha }}
+        run: |
+          [ -s "$RUNNER_TEMP/fix-log.md" ] || exit 0
+          {
+            echo "## Rework agent"
+            echo
+            cat "$RUNNER_TEMP/fix-log.md"
+            echo
+            echo "---"
+            if [ -n "$SHA" ]; then echo "Pushed as $SHA."; else echo "Nothing was pushed."; fi
+          } > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
       - name: Save the transcript (observability station)
         if: always()
         uses: actions/upload-artifact@v4
